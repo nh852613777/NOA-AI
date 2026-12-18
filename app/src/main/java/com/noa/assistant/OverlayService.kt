@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *API key đọc từ SharedPreferences, không hardcode trong source*
+// *API key đọc từ SharedPreferences, log/hội thoại đẩy qua NoaBus*
 package com.noa.assistant
 
 import android.app.Notification
@@ -88,6 +88,7 @@ class OverlayService : Service() {
         initSpeech()
 
         hideDynamicIsland()
+        NoaBus.emitLog("Service khởi động")
         startListening()
     }
 
@@ -195,6 +196,8 @@ class OverlayService : Service() {
                     override fun onDone(utteranceId: String?) { isSpeaking = false }
                     override fun onError(utteranceId: String?) { isSpeaking = false }
                 })
+            } else {
+                NoaBus.emitLog("TTS khởi tạo thất bại")
             }
         }
     }
@@ -217,6 +220,7 @@ class OverlayService : Service() {
             override fun onError(error: Int) {
                 isListening = false
                 errorCount++
+                NoaBus.emitLog("STT error code=$error (lần $errorCount)")
                 val delay = if (errorCount >= 3) 10_000L else 1_500L
                 if (errorCount >= 3) errorCount = 0
                 if (!isProcessing && !isWaitingForCommand && !isSpeaking) {
@@ -232,6 +236,7 @@ class OverlayService : Service() {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (!matches.isNullOrEmpty()) {
                     val text = matches[0].lowercase().trim()
+                    NoaBus.emitLog("Nghe được: $text")
                     val wakeRegex = Regex("^(nô\\s*a|no\\s*a|nô\\s*ạ)\\b")
 
                     if (isWaitingForCommand) {
@@ -275,6 +280,7 @@ class OverlayService : Service() {
         noaText.text = "DẠ"
         noaText.setTextColor(Color.WHITE)
         noaView.setBackgroundColor(Color.parseColor("#5500D4FF"))
+        NoaBus.emitLog("Wake word kích hoạt")
 
         tts.speak("Dạ, tôi nghe đây", TextToSpeech.QUEUE_FLUSH, null, "wake")
 
@@ -284,6 +290,7 @@ class OverlayService : Service() {
                 isProcessing = false
                 hideDynamicIsland()
                 noaView.setBackgroundColor(Color.TRANSPARENT)
+                NoaBus.emitLog("Hết thời gian chờ lệnh, nghe lại")
                 startListening()
             }
         }, 3000)
@@ -292,21 +299,22 @@ class OverlayService : Service() {
     private fun processCommand(command: String) {
         noaText.text = "XỬ LÝ..."
         noaView.setBackgroundColor(Color.parseColor("#55FFA500"))
+        NoaBus.emitLog("Xử lý lệnh: $command")
 
         if (command.contains("tắt") || command.contains("biến đi") || command.contains("ngủ")) {
-            respondToUser("Dạ, tôi ngủ đây.")
+            respondToUser("Dạ, tôi ngủ đây.", command)
             return
         }
 
         if (command.startsWith("gọi cho") || command.startsWith("gọi điện cho")) {
             val name = command.replace("gọi cho", "").replace("gọi điện cho", "").trim()
-            makeCall(name)
+            makeCall(name, command)
         } else {
             callGemini(command)
         }
     }
 
-    private fun makeCall(name: String) {
+    private fun makeCall(name: String, userText: String) {
         val matchedContacts = mutableListOf<Pair<String, String>>()
         try {
             val cursor = contentResolver.query(
@@ -331,16 +339,16 @@ class OverlayService : Service() {
         } catch (_: Exception) {}
 
         when {
-            matchedContacts.isEmpty() -> respondToUser("Không tìm thấy $name trong danh bạ.")
+            matchedContacts.isEmpty() -> respondToUser("Không tìm thấy $name trong danh bạ.", userText)
             matchedContacts.size == 1 -> {
-                respondToUser("Đang gọi cho ${matchedContacts[0].first}")
+                respondToUser("Đang gọi cho ${matchedContacts[0].first}", userText)
                 val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${matchedContacts[0].second}"))
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(intent)
             }
             else -> {
                 val names = matchedContacts.take(3).joinToString(", ") { it.first }
-                respondToUser("Có nhiều người tên $name: $names. Bạn muốn gọi ai?")
+                respondToUser("Có nhiều người tên $name: $names. Bạn muốn gọi ai?", userText)
             }
         }
     }
@@ -348,12 +356,11 @@ class OverlayService : Service() {
     private fun callGemini(prompt: String) {
         val apiKey = getApiKey()
         if (apiKey.isBlank()) {
-            respondToUser("Chưa có API key. Vào app nhập key trước.")
+            respondToUser("Chưa có API key. Vào app nhập key trước.", prompt)
             return
         }
 
         val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$apiKey"
-
         val jsonBody = JSONObject().apply {
             put("contents", JSONArray().put(
                 JSONObject().put("parts", JSONArray().put(
@@ -369,7 +376,7 @@ class OverlayService : Service() {
 
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                respondToUser("Lỗi kết nối mạng.")
+                respondToUser("Lỗi kết nối mạng.", prompt)
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -377,7 +384,7 @@ class OverlayService : Service() {
                 try {
                     val jsonObject = JSONObject(responseBody)
                     if (jsonObject.has("error")) {
-                        respondToUser("Máy chủ AI đang bận.")
+                        respondToUser("Máy chủ AI đang bận.", prompt)
                         return
                     }
                     var text = jsonObject.getJSONArray("candidates")
@@ -387,20 +394,23 @@ class OverlayService : Service() {
                         .getJSONObject(0)
                         .getString("text")
                     text = text.replace(Regex("[*#`_\\-]"), "")
-                    respondToUser(text)
+                    respondToUser(text, prompt)
                 } catch (_: Exception) {
-                    respondToUser("Tôi không hiểu câu này.")
+                    respondToUser("Tôi không hiểu câu này.", prompt)
                 }
             }
         })
     }
 
-    private fun respondToUser(text: String) {
+    private fun respondToUser(text: String, userText: String = "") {
         handler.post {
             isSpeaking = true
             noaText.text = "N O A"
             noaText.setTextColor(Color.parseColor("#00FFFF"))
             noaView.setBackgroundColor(Color.TRANSPARENT)
+
+            NoaBus.emitChat(userText.ifEmpty { "(hệ thống)" }, text)
+            NoaBus.emitLog("TTS: $text")
 
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "respond")
 
@@ -441,6 +451,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        NoaBus.emitLog("Service dừng")
         if (::noaView.isInitialized) windowManager.removeView(noaView)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
         tts.stop()
