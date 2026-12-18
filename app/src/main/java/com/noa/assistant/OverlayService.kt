@@ -1,23 +1,45 @@
-// language: Kotlin, file: OverlayService.kt (vá lỗi)
-// *không hardcode API key trên thân tàu — đọc từ BuildConfig hoặc SharedPreferences*
+// language: Kotlin, file: OverlayService.kt, target: Android API 26+
+// *API key đọc từ SharedPreferences, không hardcode trong source*
 package com.noa.assistant
 
-import android.app.*
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.Uri
-import android.os.*
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.ContactsContract
-import android.speech.*
-import android.view.*
-import android.view.animation.*
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.Animation
+import android.view.animation.LinearInterpolator
+import android.view.animation.RotateAnimation
 import android.widget.TextView
-import okhttp3.*
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.*
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -35,7 +57,7 @@ class OverlayService : Service() {
     private var isProcessing = false
     private var isWaitingForCommand = false
     private var isListening = false
-    private var isSpeaking = false // chặn mic khi TTS đang nói
+    private var isSpeaking = false
     private var errorCount = 0
     private var isDynamicIslandVisible = false
 
@@ -45,11 +67,11 @@ class OverlayService : Service() {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    // LƯU Ý: key cũ đã lộ, phải thu hồi. Đọc key từ BuildConfig hoặc SharedPreferences
-    private val GEMINI_API_KEY = BuildConfig.GEMINI_API_KEY
-
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
+
+    private val PREFS_NAME = "noa_prefs"
+    private val KEY_API = "gemini_api_key"
 
     override fun onCreate() {
         super.onCreate()
@@ -64,11 +86,17 @@ class OverlayService : Service() {
         initOverlay()
         initTTS()
         initSpeech()
+
         hideDynamicIsland()
         startListening()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    private fun getApiKey(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_API, "") ?: ""
+    }
 
     private fun initOverlay() {
         noaView = LayoutInflater.from(this).inflate(R.layout.overlay_noa, null)
@@ -88,12 +116,17 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 100; y = 100
+            x = 100
+            y = 100
         }
 
         windowManager.addView(noaView, layoutParams)
 
-        val rotate = RotateAnimation(0f, 360f, Animation.RELATIVE_TO_SELF, 0.5f, Animation.RELATIVE_TO_SELF, 0.5f).apply {
+        val rotate = RotateAnimation(
+            0f, 360f,
+            Animation.RELATIVE_TO_SELF, 0.5f,
+            Animation.RELATIVE_TO_SELF, 0.5f
+        ).apply {
             duration = 4000
             repeatCount = Animation.INFINITE
             interpolator = LinearInterpolator()
@@ -101,15 +134,19 @@ class OverlayService : Service() {
         noaRing.startAnimation(rotate)
 
         noaView.setOnTouchListener(object : View.OnTouchListener {
-            private var initialX = 0; private var initialY = 0
-            private var initialTouchX = 0f; private var initialTouchY = 0f
+            private var initialX = 0
+            private var initialY = 0
+            private var initialTouchX = 0f
+            private var initialTouchY = 0f
             private var isDragging = false
 
             override fun onTouch(v: View?, event: MotionEvent?): Boolean {
                 when (event?.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        initialX = layoutParams.x; initialY = layoutParams.y
-                        initialTouchX = event.rawX; initialTouchY = event.rawY
+                        initialX = layoutParams.x
+                        initialY = layoutParams.y
+                        initialTouchX = event.rawX
+                        initialTouchY = event.rawY
                         isDragging = false
                         return false
                     }
@@ -191,6 +228,7 @@ class OverlayService : Service() {
                 isListening = false
                 errorCount = 0
                 if (isSpeaking) return
+
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (!matches.isNullOrEmpty()) {
                     val text = matches[0].lowercase().trim()
@@ -221,7 +259,7 @@ class OverlayService : Service() {
             try {
                 isListening = true
                 speechRecognizer?.startListening(recognizerIntent)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 isListening = false
                 handler.postDelayed({ startListening() }, 2000)
             }
@@ -232,10 +270,12 @@ class OverlayService : Service() {
         isProcessing = true
         isWaitingForCommand = true
         handler.removeCallbacksAndMessages(null)
+
         showDynamicIsland()
         noaText.text = "DẠ"
         noaText.setTextColor(Color.WHITE)
         noaView.setBackgroundColor(Color.parseColor("#5500D4FF"))
+
         tts.speak("Dạ, tôi nghe đây", TextToSpeech.QUEUE_FLUSH, null, "wake")
 
         handler.postDelayed({
@@ -269,17 +309,26 @@ class OverlayService : Service() {
     private fun makeCall(name: String) {
         val matchedContacts = mutableListOf<Pair<String, String>>()
         try {
-            val cursor = contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, null, null, null, null)
+            val cursor = contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                null, null, null, null
+            )
             cursor?.use {
                 while (it.moveToNext()) {
-                    val contactName = it.getString(it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME))
-                    val number = it.getString(it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER))
-                    if (contactName.lowercase().replace(" ", "").contains(name.lowercase().replace(" ", ""))) {
+                    val contactName = it.getString(
+                        it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    )
+                    val number = it.getString(
+                        it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    )
+                    if (contactName.lowercase().replace(" ", "")
+                            .contains(name.lowercase().replace(" ", ""))
+                    ) {
                         matchedContacts.add(Pair(contactName, number))
                     }
                 }
             }
-        } catch (e: Exception) {}
+        } catch (_: Exception) {}
 
         when {
             matchedContacts.isEmpty() -> respondToUser("Không tìm thấy $name trong danh bạ.")
@@ -297,31 +346,49 @@ class OverlayService : Service() {
     }
 
     private fun callGemini(prompt: String) {
-        if (GEMINI_API_KEY.isBlank() || GEMINI_API_KEY == "YOUR_KEY") {
-            respondToUser("Chưa cấu hình khóa API.")
+        val apiKey = getApiKey()
+        if (apiKey.isBlank()) {
+            respondToUser("Chưa có API key. Vào app nhập key trước.")
             return
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$GEMINI_API_KEY"
+
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$apiKey"
+
         val jsonBody = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            put("contents", JSONArray().put(
+                JSONObject().put("parts", JSONArray().put(
+                    JSONObject().put("text", prompt)
+                ))
+            ))
         }
 
-        val request = Request.Builder().url(url)
+        val request = Request.Builder()
+            .url(url)
             .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
         client.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) { respondToUser("Lỗi kết nối mạng.") }
+            override fun onFailure(call: Call, e: IOException) {
+                respondToUser("Lỗi kết nối mạng.")
+            }
+
             override fun onResponse(call: Call, response: Response) {
                 val responseBody = response.body?.string()
                 try {
                     val jsonObject = JSONObject(responseBody)
-                    if (jsonObject.has("error")) { respondToUser("Máy chủ AI đang bận."); return }
-                    var text = jsonObject.getJSONArray("candidates").getJSONObject(0)
-                        .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+                    if (jsonObject.has("error")) {
+                        respondToUser("Máy chủ AI đang bận.")
+                        return
+                    }
+                    var text = jsonObject.getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts")
+                        .getJSONObject(0)
+                        .getString("text")
                     text = text.replace(Regex("[*#`_\\-]"), "")
                     respondToUser(text)
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     respondToUser("Tôi không hiểu câu này.")
                 }
             }
@@ -334,6 +401,7 @@ class OverlayService : Service() {
             noaText.text = "N O A"
             noaText.setTextColor(Color.parseColor("#00FFFF"))
             noaView.setBackgroundColor(Color.TRANSPARENT)
+
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "respond")
 
             val delay = 3000L + (text.length * 50L).coerceAtMost(5000L)
@@ -348,14 +416,23 @@ class OverlayService : Service() {
     private fun buildNotification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, "noa_channel")
-        else Notification.Builder(this)
-        return builder.setContentTitle("NOA Assistant").setContentText("Đang chạy ngầm...")
-            .setSmallIcon(android.R.drawable.ic_menu_compass).build()
+        else
+            Notification.Builder(this)
+
+        return builder
+            .setContentTitle("NOA Assistant")
+            .setContentText("Đang chạy ngầm...")
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .build()
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel("noa_channel", "NOA Service", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(
+                "noa_channel",
+                "NOA Service",
+                NotificationManager.IMPORTANCE_LOW
+            )
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
@@ -366,7 +443,8 @@ class OverlayService : Service() {
         super.onDestroy()
         if (::noaView.isInitialized) windowManager.removeView(noaView)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
-        tts.stop(); tts.shutdown()
+        tts.stop()
+        tts.shutdown()
         handler.removeCallbacksAndMessages(null)
         wakeLock?.release()
     }
