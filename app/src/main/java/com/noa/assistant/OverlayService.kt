@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *API key đọc từ SharedPreferences, log từng bước STT + xác thực Gemini bằng header*
+// *Bắt wake-word từ Partial, chống kẹt cờ TTS, gọi Gemini bằng header*
 package com.noa.assistant
 
 import android.app.Notification
@@ -72,6 +72,8 @@ class OverlayService : Service() {
 
     private val PREFS_NAME = "noa_prefs"
     private val KEY_API = "gemini_api_key"
+
+    private val wakeRegex = Regex("(nô\\s*a|no\\s*a|nô\\s*ạ|nha\\s*noa|noel|nô\\s*en|nô\\s*eo|start|star)")
 
     override fun onCreate() {
         super.onCreate()
@@ -271,6 +273,22 @@ class OverlayService : Service() {
                 }
             }
 
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!partial.isNullOrBlank()) {
+                    val text = partial.lowercase().trim()
+                    NoaBus.emitLog("Partial: \"$text\"")
+                    if (!isProcessing && !isWaitingForCommand && !isSpeaking) {
+                        if (wakeRegex.containsMatchIn(text)) {
+                            NoaBus.emitLog("Bắt wake-word từ Partial!")
+                            try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+                            isListening = false
+                            wakeUp()
+                        }
+                    }
+                }
+            }
+
             override fun onResults(results: Bundle?) {
                 isListening = false
                 errorCount = 0
@@ -282,7 +300,6 @@ class OverlayService : Service() {
                 if (!matches.isNullOrEmpty()) {
                     val text = matches[0].lowercase().trim()
                     NoaBus.emitLog("Nghe được: \"$text\"")
-                    val wakeRegex = Regex("(nô\\s*a|no\\s*a|nô\\s*ạ|nha\\s*noa|noel|nô\\s*en|nô\\s*eo|start|star)")
 
                     if (isWaitingForCommand) {
                         isWaitingForCommand = false
@@ -300,10 +317,6 @@ class OverlayService : Service() {
                 }
             }
 
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!partial.isNullOrBlank()) NoaBus.emitLog("Partial: \"$partial\"")
-            }
             override fun onEvent(eventType: Int, params: Bundle?) {
                 NoaBus.emitLog("STT event=$eventType")
             }
@@ -339,6 +352,8 @@ class OverlayService : Service() {
         NoaBus.emitLog("Wake word kích hoạt")
 
         tts.speak("Dạ, tôi nghe đây", TextToSpeech.QUEUE_FLUSH, null, "wake")
+        // Giải phóng cờ isSpeaking sau 2s phòng hờ TTS không bắn onDone
+        handler.postDelayed({ isSpeaking = false }, 2000)
 
         handler.postDelayed({
             if (isWaitingForCommand) {
@@ -346,10 +361,10 @@ class OverlayService : Service() {
                 isProcessing = false
                 hideDynamicIsland()
                 noaView.setBackgroundColor(Color.TRANSPARENT)
-                NoaBus.emitLog("Hết 3s chờ lệnh, nghe lại")
+                NoaBus.emitLog("Hết 4.5s chờ lệnh, nghe lại")
                 startListening()
             }
-        }, 3000)
+        }, 4500)
     }
 
     private fun processCommand(command: String) {
@@ -484,6 +499,8 @@ class OverlayService : Service() {
             NoaBus.emitLog("TTS phát: \"${text.take(80)}\"")
 
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "respond")
+            // Giải phóng cờ isSpeaking sau tối đa 12s phòng hờ
+            handler.postDelayed({ isSpeaking = false }, 12000)
 
             val delay = 3000L + (text.length * 50L).coerceAtMost(5000L)
             handler.postDelayed({
