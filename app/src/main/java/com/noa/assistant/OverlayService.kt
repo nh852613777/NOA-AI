@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *Bắt wake-word từ Partial, chống kẹt cờ TTS, gọi Gemini bằng header*
+// *TTS 1.4x, xử lý lệnh ngay từ Partial khi đang chờ, log chi tiết Gemini*
 package com.noa.assistant
 
 import android.app.Notification
@@ -64,7 +64,7 @@ class OverlayService : Service() {
     private lateinit var tts: TextToSpeech
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -200,7 +200,9 @@ class OverlayService : Service() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val langResult = tts.setLanguage(Locale("vi", "VN"))
-                NoaBus.emitLog("TTS sẵn sàng, setLanguage=$langResult")
+                tts.setSpeechRate(1.4f)
+                tts.setPitch(1.05f)
+                NoaBus.emitLog("TTS sẵn sàng, setLanguage=$langResult, rate=1.4")
                 tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         isSpeaking = true
@@ -232,7 +234,7 @@ class OverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
         }
         NoaBus.emitLog("Đã tạo SpeechRecognizer")
 
@@ -278,6 +280,7 @@ class OverlayService : Service() {
                 if (!partial.isNullOrBlank()) {
                     val text = partial.lowercase().trim()
                     NoaBus.emitLog("Partial: \"$text\"")
+
                     if (!isProcessing && !isWaitingForCommand && !isSpeaking) {
                         if (wakeRegex.containsMatchIn(text)) {
                             NoaBus.emitLog("Bắt wake-word từ Partial!")
@@ -285,6 +288,12 @@ class OverlayService : Service() {
                             isListening = false
                             wakeUp()
                         }
+                    } else if (isWaitingForCommand && text.length >= 3) {
+                        // Bắt lệnh ngay từ Partial khi đang chờ
+                        isWaitingForCommand = false
+                        try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+                        isListening = false
+                        processCommand(text)
                     }
                 }
             }
@@ -309,11 +318,11 @@ class OverlayService : Service() {
                     } else if (wakeRegex.containsMatchIn(text)) {
                         wakeUp()
                     } else if (!isProcessing) {
-                        handler.postDelayed({ startListening() }, 800)
+                        handler.postDelayed({ startListening() }, 600)
                     }
                 } else {
                     NoaBus.emitLog("onResults rỗng (matches=null/empty)")
-                    if (!isProcessing) handler.postDelayed({ startListening() }, 800)
+                    if (!isProcessing) handler.postDelayed({ startListening() }, 600)
                 }
             }
 
@@ -351,20 +360,20 @@ class OverlayService : Service() {
         noaView.setBackgroundColor(Color.parseColor("#5500D4FF"))
         NoaBus.emitLog("Wake word kích hoạt")
 
-        tts.speak("Dạ, tôi nghe đây", TextToSpeech.QUEUE_FLUSH, null, "wake")
-        // Giải phóng cờ isSpeaking sau 2s phòng hờ TTS không bắn onDone
-        handler.postDelayed({ isSpeaking = false }, 2000)
+        tts.speak("Dạ", TextToSpeech.QUEUE_FLUSH, null, "wake")
+        handler.postDelayed({ isSpeaking = false }, 800)
 
+        // Chờ 4s để nghe lệnh
         handler.postDelayed({
             if (isWaitingForCommand) {
                 isWaitingForCommand = false
                 isProcessing = false
                 hideDynamicIsland()
                 noaView.setBackgroundColor(Color.TRANSPARENT)
-                NoaBus.emitLog("Hết 4.5s chờ lệnh, nghe lại")
+                NoaBus.emitLog("Hết 4s chờ lệnh, nghe lại")
                 startListening()
             }
-        }, 4500)
+        }, 4000)
     }
 
     private fun processCommand(command: String) {
@@ -435,7 +444,7 @@ class OverlayService : Service() {
         }
 
         NoaBus.emitLog("Gọi Gemini, key prefix=${apiKey.take(6)}..., dài=${apiKey.length}")
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
         val jsonBody = JSONObject().apply {
             put("contents", JSONArray().put(
                 JSONObject().put("parts", JSONArray().put(
@@ -499,10 +508,9 @@ class OverlayService : Service() {
             NoaBus.emitLog("TTS phát: \"${text.take(80)}\"")
 
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "respond")
-            // Giải phóng cờ isSpeaking sau tối đa 12s phòng hờ
             handler.postDelayed({ isSpeaking = false }, 12000)
 
-            val delay = 3000L + (text.length * 50L).coerceAtMost(5000L)
+            val delay = 2000L + (text.length * 30L).coerceAtMost(4000L)
             handler.postDelayed({
                 isProcessing = false
                 hideDynamicIsland()
