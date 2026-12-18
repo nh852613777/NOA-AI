@@ -5,19 +5,27 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
     private val PERMISSION_REQUEST_CODE = 100
@@ -25,23 +33,50 @@ class MainActivity : AppCompatActivity() {
     private val PREFS_NAME = "noa_prefs"
     private val KEY_API = "gemini_api_key"
 
+    private lateinit var tvLog: TextView
+    private lateinit var tvChat: TextView
+    private lateinit var scrollLog: ScrollView
+    private lateinit var scrollChat: ScrollView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setContentView(buildUi())
+        setupBus()
+    }
 
-        val layout = LinearLayout(this).apply {
+    private fun buildUi(): LinearLayout {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 48)
+            setBackgroundColor(Color.parseColor("#050A12"))
+            setPadding(32, 32, 32, 32)
         }
+
+        val title = TextView(this).apply {
+            text = "N O A  S Y S T E M"
+            setTextColor(Color.parseColor("#00FFFF"))
+            textSize = 20f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 24)
+        }
+        root.addView(title)
 
         val editKey = EditText(this).apply {
             hint = "Dán Gemini API Key vào đây"
+            setHintTextColor(Color.parseColor("#557777"))
+            setTextColor(Color.parseColor("#E0FFFF"))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setBackgroundColor(Color.parseColor("#0A1520"))
+            setPadding(16, 16, 16, 16)
             val saved = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_API, "")
             setText(saved)
         }
+        root.addView(editKey)
 
         val btnActivate = Button(this).apply {
             text = "LƯU KEY & KÍCH HOẠT NOA"
+            setTextColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#00FFFF"))
             setOnClickListener {
                 val key = editKey.text.toString().trim()
                 if (key.isEmpty()) {
@@ -53,10 +88,78 @@ class MainActivity : AppCompatActivity() {
                 checkAndRequestPermissions()
             }
         }
+        root.addView(btnActivate)
 
-        layout.addView(editKey)
-        layout.addView(btnActivate)
-        setContentView(layout)
+        root.addView(makeSectionLabel("SYSTEM LOG / ERRORS"))
+        scrollLog = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                0.4f
+            ).apply { topMargin = 16; bottomMargin = 16 }
+            background = makeNeonBox("#0A1520", "#00FFFF")
+            setPadding(16, 16, 16, 16)
+        }
+        tvLog = TextView(this).apply {
+            setTextColor(Color.parseColor("#88FFCC"))
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            text = "Chưa có log.\n"
+        }
+        scrollLog.addView(tvLog)
+        root.addView(scrollLog)
+
+        root.addView(makeSectionLabel("CONVERSATION / NOA"))
+        scrollChat = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                0.6f
+            ).apply { topMargin = 16 }
+            background = makeNeonBox("#0A1520", "#FF00FF")
+            setPadding(16, 16, 16, 16)
+        }
+        tvChat = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            text = "Chưa có hội thoại.\n"
+        }
+        scrollChat.addView(tvChat)
+        root.addView(scrollChat)
+
+        return root
+    }
+
+    private fun makeSectionLabel(text: String): TextView {
+        return TextView(this).apply {
+            this.text = "▌ $text"
+            setTextColor(Color.parseColor("#FF00FF"))
+            textSize = 11f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+    }
+
+    private fun makeNeonBox(bg: String, border: String): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(bg))
+            setStroke(2, Color.parseColor(border))
+            cornerRadius = 24f
+        }
+    }
+
+    private fun setupBus() {
+        lifecycleScope.launch {
+            NoaBus.logs.collect { msg ->
+                tvLog.append("[${System.currentTimeMillis() % 100000}] $msg\n")
+                scrollLog.post { scrollLog.fullScroll(ScrollView.FOCUS_DOWN) }
+            }
+        }
+        lifecycleScope.launch {
+            NoaBus.chat.collect { (user, noa) ->
+                tvChat.append("BẠN: $user\nNOA: $noa\n\n")
+                scrollChat.post { scrollChat.fullScroll(ScrollView.FOCUS_DOWN) }
+            }
+        }
     }
 
     private fun checkAndRequestPermissions() {
@@ -68,11 +171,9 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-
         val missingPermissions = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-
         if (missingPermissions.isNotEmpty()) {
             ActivityCompat.requestPermissions(
                 this,
@@ -132,6 +233,5 @@ class MainActivity : AppCompatActivity() {
             startService(intent)
         }
         Toast.makeText(this, "NOA đã chạy ngầm!", Toast.LENGTH_SHORT).show()
-        finish()
     }
 }
