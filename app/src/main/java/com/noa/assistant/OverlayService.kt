@@ -282,7 +282,7 @@ class OverlayService : Service() {
                 if (!matches.isNullOrEmpty()) {
                     val text = matches[0].lowercase().trim()
                     NoaBus.emitLog("Nghe được: \"$text\"")
-                    val wakeRegex = Regex("(nô\\s*a|no\\s*a|nô\\s*ạ|nha\\s*noa)")
+                    val wakeRegex = Regex("(nô\\s*a|no\\s*a|nô\\s*ạ|nha\\s*noa|noel|nô\\s*en|nô\\s*eo|start|star)")
 
                     if (isWaitingForCommand) {
                         isWaitingForCommand = false
