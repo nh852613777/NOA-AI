@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *Chế độ hội thoại liên tục: start mở mic, stop mới đóng. TTS 1.5x*
+// *Bắt lệnh tức thì từ Partial, ngắt TTS khi có lệnh mới, chế độ hội thoại liên tục start->stop*
 package com.noa.assistant
 
 import android.app.Notification
@@ -55,7 +55,7 @@ class OverlayService : Service() {
     private var speechRecognizer: SpeechRecognizer? = null
     private lateinit var recognizerIntent: Intent
     private var isProcessing = false
-    private var isSessionActive = false   // Cờ phiên làm việc: false = chờ start, true = nghe lệnh liên tục
+    private var isSessionActive = false
     private var isListening = false
     private var isSpeaking = false
     private var errorCount = 0
@@ -91,18 +91,11 @@ class OverlayService : Service() {
         initSpeech()
 
         hideDynamicIsland()
-        NoaBus.emitLog("Service khởi động - chế độ chờ start")
-        NoaBus.emitLog("SDK=${Build.VERSION.SDK_INT} | Quyền mic=${hasMicPermission()}")
-        NoaBus.emitLog("Recognizer available=${SpeechRecognizer.isRecognitionAvailable(this)}")
+        NoaBus.emitLog("Service khởi động - chờ start")
         startListening()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
-
-    private fun hasMicPermission(): Boolean {
-        return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-    }
 
     private fun getApiKey(): String {
         return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -182,14 +175,14 @@ class OverlayService : Service() {
     private fun showDynamicIsland() {
         if (!isDynamicIslandVisible) {
             noaView.alpha = 0f
-            noaView.animate().alpha(1f).setDuration(300).start()
+            noaView.animate().alpha(1f).setDuration(200).start()
             isDynamicIslandVisible = true
         }
     }
 
     private fun hideDynamicIsland() {
         if (isDynamicIslandVisible) {
-            noaView.animate().alpha(0f).setDuration(300).withEndAction {
+            noaView.animate().alpha(0f).setDuration(200).withEndAction {
                 isDynamicIslandVisible = false
             }.start()
         } else {
@@ -200,33 +193,37 @@ class OverlayService : Service() {
     private fun initTTS() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val langResult = tts.setLanguage(Locale("vi", "VN"))
+                tts.setLanguage(Locale("vi", "VN"))
                 tts.setSpeechRate(1.5f)
                 tts.setPitch(1.0f)
-                NoaBus.emitLog("TTS sẵn sàng, lang=$langResult, rate=1.5")
+                NoaBus.emitLog("TTS sẵn sàng rate=1.5")
                 tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         isSpeaking = true
-                        NoaBus.emitLog("TTS nói ($utteranceId)")
                     }
                     override fun onDone(utteranceId: String?) {
                         isSpeaking = false
                         NoaBus.emitLog("TTS xong ($utteranceId)")
+                        if (utteranceId == "respond") {
+                            handler.postDelayed({
+                                isProcessing = false
+                                startListening()
+                            }, 300)
+                        }
                     }
                     override fun onError(utteranceId: String?) {
                         isSpeaking = false
-                        NoaBus.emitLog("TTS lỗi ($utteranceId)")
                     }
                 })
             } else {
-                NoaBus.emitLog("TTS lỗi khởi tạo status=$status")
+                NoaBus.emitLog("TTS lỗi khởi tạo")
             }
         }
     }
 
     private fun initSpeech() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            NoaBus.emitLog("Không có SpeechRecognizer khả dụng")
+            NoaBus.emitLog("Không có SpeechRecognizer")
             return
         }
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -235,41 +232,22 @@ class OverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500)
         }
-        NoaBus.emitLog("Đã tạo SpeechRecognizer")
 
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 errorCount = 0
-                NoaBus.emitLog("Mic sẵn sàng")
             }
-            override fun onBeginningOfSpeech() {
-                NoaBus.emitLog("Bắt đầu nghe")
-            }
+            override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {
-                NoaBus.emitLog("Kết thúc nghe")
-            }
+            override fun onEndOfSpeech() {}
 
             override fun onError(error: Int) {
                 isListening = false
                 errorCount++
-                val errName = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "ERROR_AUDIO(3)"
-                    SpeechRecognizer.ERROR_CLIENT -> "ERROR_CLIENT(5)"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "ERROR_INSUFFICIENT_PERMISSIONS(9)"
-                    SpeechRecognizer.ERROR_NETWORK -> "ERROR_NETWORK(2)"
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ERROR_NETWORK_TIMEOUT(1)"
-                    SpeechRecognizer.ERROR_NO_MATCH -> "ERROR_NO_MATCH(7)"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "ERROR_RECOGNIZER_BUSY(8)"
-                    SpeechRecognizer.ERROR_SERVER -> "ERROR_SERVER(4)"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "ERROR_SPEECH_TIMEOUT(6)"
-                    else -> "UNKNOWN($error)"
-                }
-                NoaBus.emitLog("STT lỗi: $errName (lần $errorCount)")
-                val delay = if (errorCount >= 3) 5_000L else 1_000L
+                val delay = if (errorCount >= 3) 4000L else 800L
                 if (errorCount >= 3) errorCount = 0
                 if (!isProcessing && !isSpeaking) {
                     handler.postDelayed({ startListening() }, delay)
@@ -280,19 +258,20 @@ class OverlayService : Service() {
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!partial.isNullOrBlank()) {
                     val text = partial.lowercase().trim()
-                    NoaBus.emitLog("Partial: \"$text\"")
-
-                    if (!isProcessing && !isSpeaking) {
-                        if (!isSessionActive && wakeRegex.containsMatchIn(text)) {
-                            NoaBus.emitLog("Bắt wake-word từ Partial!")
-                            try { speechRecognizer?.stopListening() } catch (_: Exception) {}
-                            isListening = false
-                            wakeUp()
-                        } else if (isSessionActive && stopRegex.containsMatchIn(text)) {
-                            NoaBus.emitLog("Bắt lệnh STOP từ Partial!")
+                    if (!isSessionActive && wakeRegex.containsMatchIn(text)) {
+                        try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+                        isListening = false
+                        wakeUp()
+                    } else if (isSessionActive && !isProcessing) {
+                        if (stopRegex.containsMatchIn(text)) {
                             try { speechRecognizer?.stopListening() } catch (_: Exception) {}
                             isListening = false
                             closeSession(text)
+                        } else if (text.length >= 3 && !isSpeaking) {
+                            try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+                            isListening = false
+                            NoaBus.emitLog("Chốt lệnh từ Partial: $text")
+                            processCommand(text)
                         }
                     }
                 }
@@ -301,31 +280,18 @@ class OverlayService : Service() {
             override fun onResults(results: Bundle?) {
                 isListening = false
                 errorCount = 0
-                if (isSpeaking) {
-                    NoaBus.emitLog("Bỏ qua vì TTS đang nói")
-                    return
-                }
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (!matches.isNullOrEmpty()) {
                     val text = matches[0].lowercase().trim()
-                    NoaBus.emitLog("Nghe được: \"$text\"")
-
                     if (!isSessionActive) {
-                        if (wakeRegex.containsMatchIn(text)) {
-                            wakeUp()
-                        } else {
-                            handler.postDelayed({ startListening() }, 500)
-                        }
-                    } else {
-                        if (stopRegex.containsMatchIn(text)) {
-                            closeSession(text)
-                        } else {
-                            processCommand(text)
-                        }
+                        if (wakeRegex.containsMatchIn(text)) wakeUp()
+                        else handler.postDelayed({ startListening() }, 400)
+                    } else if (!isProcessing) {
+                        if (stopRegex.containsMatchIn(text)) closeSession(text)
+                        else processCommand(text)
                     }
                 } else {
-                    NoaBus.emitLog("onResults rỗng")
-                    if (!isProcessing && !isSpeaking) handler.postDelayed({ startListening() }, 500)
+                    if (!isProcessing && !isSpeaking) handler.postDelayed({ startListening() }, 400)
                 }
             }
 
@@ -341,8 +307,7 @@ class OverlayService : Service() {
             rec.startListening(recognizerIntent)
         } catch (e: Exception) {
             isListening = false
-            NoaBus.emitLog("startListening lỗi: ${e.message}")
-            handler.postDelayed({ startListening() }, 1500)
+            handler.postDelayed({ startListening() }, 1000)
         }
     }
 
@@ -355,13 +320,10 @@ class OverlayService : Service() {
         noaText.text = "DẠ"
         noaText.setTextColor(Color.WHITE)
         noaView.setBackgroundColor(Color.parseColor("#5500D4FF"))
-        NoaBus.emitLog("Phiên làm việc MỞ - chờ lệnh không giới hạn")
+        NoaBus.emitLog("Phiên MỞ - nghe lệnh ngay")
 
-        tts.speak("Dạ", TextToSpeech.QUEUE_FLUSH, null, "wake")
-        handler.postDelayed({
-            isSpeaking = false
-            startListening()
-        }, 800)
+        // Không đọc TTS chào để nhả mic nghe lệnh luôn
+        startListening()
     }
 
     private fun closeSession(userText: String) {
@@ -373,9 +335,9 @@ class OverlayService : Service() {
         handler.postDelayed({
             hideDynamicIsland()
             noaView.setBackgroundColor(Color.TRANSPARENT)
-            NoaBus.emitLog("Phiên làm việc ĐÓNG - quay về chờ start")
+            NoaBus.emitLog("Phiên ĐÓNG - quay về chờ start")
             startListening()
-        }, 2000)
+        }, 1500)
     }
 
     private fun processCommand(command: String) {
@@ -395,28 +357,17 @@ class OverlayService : Service() {
     private fun makeCall(name: String, userText: String) {
         val matchedContacts = mutableListOf<Pair<String, String>>()
         try {
-            val cursor = contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                null, null, null, null
-            )
+            val cursor = contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, null, null, null, null)
             cursor?.use {
                 while (it.moveToNext()) {
-                    val contactName = it.getString(
-                        it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                    )
-                    val number = it.getString(
-                        it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    )
-                    if (contactName.lowercase().replace(" ", "")
-                            .contains(name.lowercase().replace(" ", ""))
-                    ) {
+                    val contactName = it.getString(it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME))
+                    val number = it.getString(it.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER))
+                    if (contactName.lowercase().replace(" ", "").contains(name.lowercase().replace(" ", ""))) {
                         matchedContacts.add(Pair(contactName, number))
                     }
                 }
             }
-        } catch (e: Exception) {
-            NoaBus.emitLog("Lỗi danh bạ: ${e.message}")
-        }
+        } catch (_: Exception) {}
 
         when {
             matchedContacts.isEmpty() -> respondToUser("Không tìm thấy $name.", userText)
@@ -428,7 +379,7 @@ class OverlayService : Service() {
             }
             else -> {
                 val names = matchedContacts.take(3).joinToString(", ") { it.first }
-                respondToUser("Nhiều người tên $name: $names. Gọi ai?", userText)
+                respondToUser("Nhiều người tên $name: $names.", userText)
             }
         }
     }
@@ -440,14 +391,10 @@ class OverlayService : Service() {
             return
         }
 
-        NoaBus.emitLog("Gọi Gemini, key=${apiKey.take(6)}...")
+        NoaBus.emitLog("Gọi Gemini key=${apiKey.take(6)}...")
         val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
         val jsonBody = JSONObject().apply {
-            put("contents", JSONArray().put(
-                JSONObject().put("parts", JSONArray().put(
-                    JSONObject().put("text", prompt)
-                ))
-            ))
+            put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
         }
 
         val request = Request.Builder()
@@ -491,26 +438,22 @@ class OverlayService : Service() {
 
     private fun respondToUser(text: String, userText: String = "") {
         handler.post {
+            tts.stop() // Ngắt câu đang nói nếu có
             isSpeaking = true
             noaText.text = "N O A"
             noaText.setTextColor(Color.parseColor("#00FFFF"))
             noaView.setBackgroundColor(Color.TRANSPARENT)
 
             NoaBus.emitChat(userText.ifEmpty { "(hệ thống)" }, text)
-            NoaBus.emitLog("TTS: \"${text.take(80)}\"")
+            NoaBus.emitLog("TTS phát: ${text.take(60)}")
 
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "respond")
-            handler.postDelayed({ isSpeaking = false }, 10000)
 
             val delay = 1500L + (text.length * 25L).coerceAtMost(3000L)
             handler.postDelayed({
                 isProcessing = false
-                if (isSessionActive) {
-                    startListening() // Nghe tiếp câu mới luôn
-                } else {
-                    hideDynamicIsland()
-                    startListening() // Quay về chờ start
-                }
+                isSpeaking = false
+                startListening()
             }, delay)
         }
     }
@@ -518,9 +461,7 @@ class OverlayService : Service() {
     private fun buildNotification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, "noa_channel")
-        else
-            Notification.Builder(this)
-
+        else Notification.Builder(this)
         return builder
             .setContentTitle("NOA Assistant")
             .setContentText("Đang chạy...")
@@ -530,11 +471,7 @@ class OverlayService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                "noa_channel",
-                "NOA Service",
-                NotificationManager.IMPORTANCE_LOW
-            )
+            val channel = NotificationChannel("noa_channel", "NOA Service", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
@@ -543,7 +480,6 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        NoaBus.emitLog("Service dừng")
         if (::noaView.isInitialized) windowManager.removeView(noaView)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
         tts.stop()
