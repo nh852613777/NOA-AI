@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *Bắt lệnh tức thì từ Partial, ngắt TTS khi có lệnh mới, chế độ hội thoại liên tục start->stop*
+// *Tắt tiếng bíp hệ thống khi mic mở/đóng bằng AudioManager + MODIFY_AUDIO_SETTINGS*
 package com.noa.assistant
 
 import android.app.Notification
@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -60,6 +61,7 @@ class OverlayService : Service() {
     private var isSpeaking = false
     private var errorCount = 0
     private var isDynamicIslandVisible = false
+    private var isSystemMuted = false
 
     private lateinit var tts: TextToSpeech
     private val client = OkHttpClient.Builder()
@@ -100,6 +102,25 @@ class OverlayService : Service() {
     private fun getApiKey(): String {
         return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_API, "") ?: ""
+    }
+
+    private fun muteSystemSound(mute: Boolean) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (mute) {
+                if (!isSystemMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                    isSystemMuted = true
+                }
+            } else {
+                if (isSystemMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+                    isSystemMuted = false
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun initOverlay() {
@@ -303,10 +324,12 @@ class OverlayService : Service() {
         if (isListening || isProcessing || isSpeaking) return
         val rec = speechRecognizer ?: return
         try {
+            muteSystemSound(true)
             isListening = true
             rec.startListening(recognizerIntent)
         } catch (e: Exception) {
             isListening = false
+            muteSystemSound(false)
             handler.postDelayed({ startListening() }, 1000)
         }
     }
@@ -322,7 +345,6 @@ class OverlayService : Service() {
         noaView.setBackgroundColor(Color.parseColor("#5500D4FF"))
         NoaBus.emitLog("Phiên MỞ - nghe lệnh ngay")
 
-        // Không đọc TTS chào để nhả mic nghe lệnh luôn
         startListening()
     }
 
@@ -392,7 +414,7 @@ class OverlayService : Service() {
         }
 
         NoaBus.emitLog("Gọi Gemini key=${apiKey.take(6)}...")
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
         val jsonBody = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
         }
@@ -438,7 +460,8 @@ class OverlayService : Service() {
 
     private fun respondToUser(text: String, userText: String = "") {
         handler.post {
-            tts.stop() // Ngắt câu đang nói nếu có
+            muteSystemSound(false)
+            tts.stop()
             isSpeaking = true
             noaText.text = "N O A"
             noaText.setTextColor(Color.parseColor("#00FFFF"))
@@ -480,6 +503,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        muteSystemSound(false)
         if (::noaView.isInitialized) windowManager.removeView(noaView)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
         tts.stop()
