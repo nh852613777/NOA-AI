@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *Tắt tiếng bíp hệ thống khi mic mở/đóng bằng AudioManager + MODIFY_AUDIO_SETTINGS*
+// *Dùng WakeWordManager (sherpa-onnx KWS) nghe ngầm thay cho SpeechRecognizer liên tục*
 package com.noa.assistant
 
 import android.app.Notification
@@ -10,7 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -59,9 +58,9 @@ class OverlayService : Service() {
     private var isSessionActive = false
     private var isListening = false
     private var isSpeaking = false
-    private var errorCount = 0
     private var isDynamicIslandVisible = false
-    private var isSystemMuted = false
+
+    private var wakeWordManager: WakeWordManager? = null
 
     private lateinit var tts: TextToSpeech
     private val client = OkHttpClient.Builder()
@@ -74,8 +73,6 @@ class OverlayService : Service() {
 
     private val PREFS_NAME = "noa_prefs"
     private val KEY_API = "gemini_api_key"
-
-    private val wakeRegex = Regex("(nô\\s*a|no\\s*a|nô\\s*ạ|nha\\s*noa|noel|nô\\s*en|nô\\s*eo|start|star)")
     private val stopRegex = Regex("(stop|tắt|biến đi|ngủ|thoát|dừng lại)")
 
     override fun onCreate() {
@@ -93,8 +90,11 @@ class OverlayService : Service() {
         initSpeech()
 
         hideDynamicIsland()
-        NoaBus.emitLog("Service khởi động - chờ start")
-        startListening()
+        NoaBus.emitLog("Service khởi động - KWS nghe ngầm")
+
+        wakeWordManager = WakeWordManager(this) { onWakeWordDetected() }
+        wakeWordManager?.init()
+        wakeWordManager?.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -104,23 +104,10 @@ class OverlayService : Service() {
             .getString(KEY_API, "") ?: ""
     }
 
-    private fun muteSystemSound(mute: Boolean) {
-        try {
-            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (mute) {
-                if (!isSystemMuted) {
-                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
-                    isSystemMuted = true
-                }
-            } else {
-                if (isSystemMuted) {
-                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-                    isSystemMuted = false
-                }
-            }
-        } catch (_: Exception) {}
+    private fun onWakeWordDetected() {
+        if (isProcessing || isSpeaking) return
+        NoaBus.emitLog("Wake-word kích hoạt từ KWS")
+        wakeUp()
     }
 
     private fun initOverlay() {
@@ -257,9 +244,7 @@ class OverlayService : Service() {
         }
 
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                errorCount = 0
-            }
+            override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -267,31 +252,23 @@ class OverlayService : Service() {
 
             override fun onError(error: Int) {
                 isListening = false
-                errorCount++
-                val delay = if (errorCount >= 3) 4000L else 800L
-                if (errorCount >= 3) errorCount = 0
                 if (!isProcessing && !isSpeaking) {
-                    handler.postDelayed({ startListening() }, delay)
+                    handler.postDelayed({ startListening() }, 800)
                 }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!partial.isNullOrBlank()) {
+                if (!partial.isNullOrBlank() && isSessionActive && !isProcessing && !isSpeaking) {
                     val text = partial.lowercase().trim()
-                    if (!isSessionActive && wakeRegex.containsMatchIn(text)) {
-                        try { speechRecognizer?.stopListening() } catch (_: Exception) {}
-                        isListening = false
-                        wakeUp()
-                    } else if (isSessionActive && !isProcessing) {
+                    if (text.length >= 3) {
                         if (stopRegex.containsMatchIn(text)) {
                             try { speechRecognizer?.stopListening() } catch (_: Exception) {}
                             isListening = false
                             closeSession(text)
-                        } else if (text.length >= 3 && !isSpeaking) {
+                        } else {
                             try { speechRecognizer?.stopListening() } catch (_: Exception) {}
                             isListening = false
-                            NoaBus.emitLog("Chốt lệnh từ Partial: $text")
                             processCommand(text)
                         }
                     }
@@ -300,19 +277,13 @@ class OverlayService : Service() {
 
             override fun onResults(results: Bundle?) {
                 isListening = false
-                errorCount = 0
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
+                if (!matches.isNullOrEmpty() && isSessionActive && !isProcessing) {
                     val text = matches[0].lowercase().trim()
-                    if (!isSessionActive) {
-                        if (wakeRegex.containsMatchIn(text)) wakeUp()
-                        else handler.postDelayed({ startListening() }, 400)
-                    } else if (!isProcessing) {
-                        if (stopRegex.containsMatchIn(text)) closeSession(text)
-                        else processCommand(text)
-                    }
-                } else {
-                    if (!isProcessing && !isSpeaking) handler.postDelayed({ startListening() }, 400)
+                    if (stopRegex.containsMatchIn(text)) closeSession(text)
+                    else processCommand(text)
+                } else if (!isProcessing && !isSpeaking) {
+                    handler.postDelayed({ startListening() }, 400)
                 }
             }
 
@@ -324,12 +295,10 @@ class OverlayService : Service() {
         if (isListening || isProcessing || isSpeaking) return
         val rec = speechRecognizer ?: return
         try {
-            muteSystemSound(true)
             isListening = true
             rec.startListening(recognizerIntent)
         } catch (e: Exception) {
             isListening = false
-            muteSystemSound(false)
             handler.postDelayed({ startListening() }, 1000)
         }
     }
@@ -343,7 +312,7 @@ class OverlayService : Service() {
         noaText.text = "DẠ"
         noaText.setTextColor(Color.WHITE)
         noaView.setBackgroundColor(Color.parseColor("#5500D4FF"))
-        NoaBus.emitLog("Phiên MỞ - nghe lệnh ngay")
+        NoaBus.emitLog("Phiên MỞ - nghe lệnh")
 
         startListening()
     }
@@ -357,8 +326,8 @@ class OverlayService : Service() {
         handler.postDelayed({
             hideDynamicIsland()
             noaView.setBackgroundColor(Color.TRANSPARENT)
-            NoaBus.emitLog("Phiên ĐÓNG - quay về chờ start")
-            startListening()
+            NoaBus.emitLog("Phiên ĐÓNG - trả mic về KWS")
+            wakeWordManager?.start()
         }, 1500)
     }
 
@@ -460,7 +429,6 @@ class OverlayService : Service() {
 
     private fun respondToUser(text: String, userText: String = "") {
         handler.post {
-            muteSystemSound(false)
             tts.stop()
             isSpeaking = true
             noaText.text = "N O A"
@@ -476,7 +444,8 @@ class OverlayService : Service() {
             handler.postDelayed({
                 isProcessing = false
                 isSpeaking = false
-                startListening()
+                if (isSessionActive) startListening()
+                else wakeWordManager?.start()
             }, delay)
         }
     }
@@ -503,7 +472,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        muteSystemSound(false)
+        wakeWordManager?.release()
         if (::noaView.isInitialized) windowManager.removeView(noaView)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
         tts.stop()
