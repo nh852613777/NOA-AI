@@ -13,5 +13,12 @@ dependencyResolutionManagement {
         maven { url 'https://jitpack.io' }
     }
 }
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' } // thêm dòng này
+    }
+}
 rootProject.name = "NOA-Overlay"
 include ':app'
