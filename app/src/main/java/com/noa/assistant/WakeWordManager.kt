@@ -1,5 +1,5 @@
 // language: Kotlin, file: WakeWordManager.kt, target: Android API 26+
-// *Đọc AudioRecord 16kHz mono, chạy KWS sherpa-onnx, callback khi nghe "start noa"*
+// *KeywordSpotter nhận AssetManager + config; pickFirst tránh trùng libonnxruntime*
 package com.noa.assistant
 
 import android.annotation.SuppressLint
@@ -9,6 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
@@ -26,13 +27,7 @@ class WakeWordManager(
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-
     private val sampleRate = 16000
-
-    private fun assetDir(): String {
-        // sherpa-onnx cần đường dẫn file thật; copy từ assets ra cache nếu cần
-        return "kws"
-    }
 
     private fun copyAssetsIfNeeded(): File {
         val dst = File(context.filesDir, "kws")
@@ -51,7 +46,7 @@ class WakeWordManager(
         try {
             val dir = copyAssetsIfNeeded()
             val config = KeywordSpotterConfig(
-                featConfig = com.k2fsa.sherpa.onnx.FeatureConfig(sampleRate = sampleRate, featureDim = 80),
+                featConfig = FeatureConfig(sampleRate = sampleRate, featureDim = 80),
                 modelConfig = OnlineModelConfig(
                     transducer = OnlineTransducerModelConfig(
                         encoder = File(dir, "encoder.onnx").absolutePath,
@@ -67,7 +62,8 @@ class WakeWordManager(
                 keywordsThreshold = 0.25f,
                 maxActivePaths = 4
             )
-            spotter = KeywordSpotter(config)
+            // Constructor bản 1.12.24 nhận AssetManager trước config
+            spotter = KeywordSpotter(context.assets, config)
             NoaBus.emitLog("KWS sherpa-onnx khởi tạo xong")
         } catch (e: Exception) {
             NoaBus.emitLog("KWS init lỗi: ${e.message}")
@@ -95,7 +91,7 @@ class WakeWordManager(
             running.set(true)
             worker = thread(name = "kws-worker") {
                 val stream = sp.createStream()
-                val buffer = ShortArray(1600) // 100ms
+                val buffer = ShortArray(1600)
                 var lastDetect = 0L
                 while (running.get()) {
                     val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
@@ -135,9 +131,7 @@ class WakeWordManager(
         worker = null
     }
 
-    fun stop() {
-        stopInternal()
-    }
+    fun stop() = stopInternal()
 
     fun release() {
         stopInternal()
