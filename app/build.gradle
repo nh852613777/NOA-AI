@@ -24,6 +24,11 @@ android {
         aaptOptions {
         noCompress "onnx", "txt", "phone"
     }
+        packaging {
+        jniLibs {
+            pickFirsts += ['**/libonnxruntime.so', '**/libsherpa-onnx-jni.so']
+        }
+    }
 }
 
 dependencies {
