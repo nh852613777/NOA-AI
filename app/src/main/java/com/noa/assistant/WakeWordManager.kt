@@ -1,5 +1,5 @@
 // language: Kotlin, file: WakeWordManager.kt, target: Android API 26+
-// *KeywordSpotter nhận AssetManager + config; pickFirst tránh trùng libonnxruntime*
+// *Kiểm tra asset, nạp KeywordSpotter, chạy AudioRecord 16kHz*
 package com.noa.assistant
 
 import android.annotation.SuppressLint
@@ -31,20 +31,29 @@ class WakeWordManager(
 
     private fun copyAssetsIfNeeded(): File {
         val dst = File(context.filesDir, "kws")
-        if (dst.exists() && File(dst, "encoder.onnx").exists()) return dst
         dst.mkdirs()
         val names = listOf("encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt", "en.phone", "keywords.txt")
         for (n in names) {
-            val input = context.assets.open("kws/$n")
             val out = File(dst, n)
-            input.use { ins -> out.outputStream().use { outs -> ins.copyTo(outs) } }
+            if (out.exists() && out.length() > 0) continue
+            try {
+                context.assets.open("kws/$n").use { ins ->
+                    out.outputStream().use { outs -> ins.copyTo(outs) }
+                }
+                NoaBus.emitLog("Asset OK: $n (${out.length()} bytes)")
+            } catch (e: Exception) {
+                NoaBus.emitLog("THIẾU ASSET kws/$n: ${e.message}")
+                throw IllegalStateException("Missing asset kws/$n", e)
+            }
         }
         return dst
     }
 
     fun init() {
         try {
+            NoaBus.emitLog("KWS: bắt đầu copy asset...")
             val dir = copyAssetsIfNeeded()
+            NoaBus.emitLog("KWS: copy xong, tạo config...")
             val config = KeywordSpotterConfig(
                 featConfig = FeatureConfig(sampleRate = sampleRate, featureDim = 80),
                 modelConfig = OnlineModelConfig(
@@ -62,10 +71,10 @@ class WakeWordManager(
                 keywordsThreshold = 0.25f,
                 maxActivePaths = 4
             )
-            // Constructor bản 1.12.24 nhận AssetManager trước config
+            NoaBus.emitLog("KWS: nạp model...")
             spotter = KeywordSpotter(context.assets, config)
             NoaBus.emitLog("KWS sherpa-onnx khởi tạo xong")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             NoaBus.emitLog("KWS init lỗi: ${e.message}")
         }
     }
@@ -73,7 +82,10 @@ class WakeWordManager(
     @SuppressLint("MissingPermission")
     fun start() {
         if (running.get()) return
-        val sp = spotter ?: return
+        val sp = spotter ?: run {
+            NoaBus.emitLog("KWS start bỏ qua: spotter=null")
+            return
+        }
         try {
             val minBuf = AudioRecord.getMinBufferSize(
                 sampleRate,
@@ -89,6 +101,7 @@ class WakeWordManager(
             )
             audioRecord?.startRecording()
             running.set(true)
+            NoaBus.emitLog("KWS: bắt đầu nghe ngầm")
             worker = thread(name = "kws-worker") {
                 val stream = sp.createStream()
                 val buffer = ShortArray(1600)
