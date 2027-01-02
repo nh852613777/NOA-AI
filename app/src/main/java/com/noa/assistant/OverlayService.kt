@@ -1,5 +1,5 @@
 // language: Kotlin, file: OverlayService.kt, target: Android API 26+
-// *Dùng WakeWordManager (sherpa-onnx KWS) nghe ngầm thay cho SpeechRecognizer liên tục*
+// *Dùng WakeWordManager (sherpa-onnx KWS) nghe ngầm, STT Google nhận lệnh*
 package com.noa.assistant
 
 import android.app.Notification
@@ -90,11 +90,15 @@ class OverlayService : Service() {
         initSpeech()
 
         hideDynamicIsland()
-        NoaBus.emitLog("Service khởi động - KWS nghe ngầm")
+        NoaBus.emitLog("Service onCreate bắt đầu")
 
-        wakeWordManager = WakeWordManager(this) { onWakeWordDetected() }
-        wakeWordManager?.init()
-        wakeWordManager?.start()
+        try {
+            wakeWordManager = WakeWordManager(this) { onWakeWordDetected() }
+            wakeWordManager?.init()
+            wakeWordManager?.start()
+        } catch (e: Throwable) {
+            NoaBus.emitLog("Lỗi khởi tạo WakeWordManager: ${e.message}")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
