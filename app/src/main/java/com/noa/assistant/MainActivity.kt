@@ -73,10 +73,19 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(editKey)
 
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         val btnActivate = Button(this).apply {
-            text = "LƯU KEY & KÍCH HOẠT NOA"
+            text = "LƯU KEY & KÍCH HOẠT"
             setTextColor(Color.BLACK)
             setBackgroundColor(Color.parseColor("#00FFFF"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val key = editKey.text.toString().trim()
                 if (key.isEmpty()) {
@@ -88,14 +97,28 @@ class MainActivity : AppCompatActivity() {
                 checkAndRequestPermissions()
             }
         }
-        root.addView(btnActivate)
+
+        val btnStop = Button(this).apply {
+            text = "DỪNG NOA"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#FF4444"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, OverlayService::class.java))
+                Toast.makeText(this@MainActivity, "Đã dừng Noa", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnRow.addView(btnActivate)
+        btnRow.addView(btnStop)
+        root.addView(btnRow)
 
         root.addView(makeSectionLabel("SYSTEM LOG / ERRORS"))
         scrollLog = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0.4f
+                0.45f
             ).apply { topMargin = 16; bottomMargin = 16 }
             background = makeNeonBox("#0A1520", "#00FFFF")
             setPadding(16, 16, 16, 16)
@@ -114,7 +137,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
-                0.6f
+                0.55f
             ).apply { topMargin = 16 }
             background = makeNeonBox("#0A1520", "#FF00FF")
             setPadding(16, 16, 16, 16)
